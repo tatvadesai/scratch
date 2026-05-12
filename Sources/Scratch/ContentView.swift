@@ -90,7 +90,10 @@ struct ContentView: View {
     private var hiddenShortcuts: some View {
         VStack {
             Button("New") { store.newNote() }.keyboardShortcut("n", modifiers: .command)
-            Button("Delete") { deleteConfirm = true }.keyboardShortcut("d", modifiers: .command)
+            Button("Delete") {
+                if store.currentIsEmpty { store.deleteCurrent() }
+                else { deleteConfirm = true }
+            }.keyboardShortcut("d", modifiers: .command)
             Button("Older") { store.goOlder() }.keyboardShortcut("[", modifiers: .command)
             Button("Newer") { store.goNewer() }.keyboardShortcut("]", modifiers: .command)
             Button("Newest") { store.jumpToNewest() }.keyboardShortcut("1", modifiers: .command)

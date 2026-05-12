@@ -40,13 +40,12 @@ final class NoteStore: ObservableObject {
         self.url = base.appendingPathComponent("notes.json")
 
         load()
+        // Sweep empties from prior sessions — fresh launches start clean.
+        notes.removeAll { $0.body.trimmingCharacters(in: .whitespaces).isEmpty }
         if notes.isEmpty {
-            let first = Note()
-            notes = [first]
-            currentID = first.id
-        } else {
-            currentID = notes.first?.id
+            notes = [Note()]
         }
+        currentID = notes.first?.id
     }
 
     // MARK: - Selection
@@ -63,11 +62,22 @@ final class NoteStore: ObservableObject {
         return sorted.filter { $0.body.lowercased().contains(q) }
     }
 
+    /// True iff the current note's body is whitespace-only.
+    var currentIsEmpty: Bool {
+        guard let cur = current else { return false }
+        return cur.body.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     func select(_ id: UUID) {
+        guard id != currentID else { return }
+        discardCurrentIfEmpty()
         currentID = id
     }
 
     func newNote() {
+        // Already on a fresh empty note at the front — keep it.
+        if currentIsEmpty, currentPosition == 0 { return }
+        discardCurrentIfEmpty()
         let n = Note()
         notes.insert(n, at: 0)
         currentID = n.id
@@ -121,6 +131,8 @@ final class NoteStore: ObservableObject {
     /// Jump to the most-recent note.
     func jumpToNewest() {
         guard let first = filteredNotes.first else { return }
+        guard first.id != currentID else { return }
+        discardCurrentIfEmpty()
         currentID = first.id
     }
 
@@ -132,11 +144,12 @@ final class NoteStore: ObservableObject {
         objectWillChange.send()
     }
 
+    /// Remove the current note if its body is empty. Caller is responsible for
+    /// assigning a new currentID afterwards (or for adding a replacement note).
     private func discardCurrentIfEmpty() {
         guard let id = currentID,
               let idx = notes.firstIndex(where: { $0.id == id }),
-              notes[idx].body.trimmingCharacters(in: .whitespaces).isEmpty,
-              notes.count > 1 else { return }
+              notes[idx].body.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         notes.remove(at: idx)
         scheduleSave()
     }
