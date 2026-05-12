@@ -17,6 +17,11 @@ struct EditorView: NSViewRepresentable {
     /// Subset of `checklistLines` whose checkbox should be filled / line struck.
     let checkedLines: Set<Int>
 
+    /// Called on a two-finger swipe left (towards older notes).
+    var onSwipeOlder: () -> Void = {}
+    /// Called on a two-finger swipe right (towards newer notes).
+    var onSwipeNewer: () -> Void = {}
+
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
@@ -72,6 +77,8 @@ struct EditorView: NSViewRepresentable {
         tv.mathAnswers = mathAnswers
         tv.checklistLines = checklistLines
         tv.checkedLines = checkedLines
+        tv.onSwipeOlder = onSwipeOlder
+        tv.onSwipeNewer = onSwipeNewer
         tv.applyAttributes()
         tv.needsDisplay = true
     }
@@ -97,6 +104,19 @@ final class EditorTextView: NSTextView {
     var mathAnswers: [Int: String] = [:]
     var checklistLines: Set<Int> = []
     var checkedLines: Set<Int> = []
+    var onSwipeOlder: (() -> Void)?
+    var onSwipeNewer: (() -> Void)?
+
+    override func swipe(with event: NSEvent) {
+        let dx = event.deltaX
+        if dx < -0.1 {
+            // Fingers moved left → user wants previous (older) note.
+            onSwipeOlder?()
+        } else if dx > 0.1 {
+            // Fingers moved right → newer.
+            onSwipeNewer?()
+        }
+    }
 
     // MARK: Theme colors
 

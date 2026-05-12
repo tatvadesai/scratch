@@ -85,12 +85,60 @@ final class NoteStore: ObservableObject {
         scheduleSave()
     }
 
-    func navigate(_ direction: Int) {
+    /// Position of the current note within filteredNotes (0 = newest).
+    var currentPosition: Int {
+        filteredNotes.firstIndex(where: { $0.id == currentID }) ?? 0
+    }
+
+    /// Move to the next-older note. No-op if already at the oldest.
+    func goOlder() {
         let list = filteredNotes
-        guard !list.isEmpty else { return }
+        guard let idx = list.firstIndex(where: { $0.id == currentID }) else { return }
+        guard idx + 1 < list.count else { return }
+        let nextID = list[idx + 1].id
+        discardCurrentIfEmpty()
+        currentID = nextID
+    }
+
+    /// Move to the next-newer note. At the front, create a new empty note.
+    func goNewer() {
+        let list = filteredNotes
         let idx = list.firstIndex(where: { $0.id == currentID }) ?? 0
-        let next = (idx + direction + list.count) % list.count
-        currentID = list[next].id
+        if idx == 0 {
+            // Already on the newest — only create a new note if this one isn't empty.
+            if let cur = current,
+               cur.body.trimmingCharacters(in: .whitespaces).isEmpty {
+                return
+            }
+            newNote()
+            return
+        }
+        let nextID = list[idx - 1].id
+        discardCurrentIfEmpty()
+        currentID = nextID
+    }
+
+    /// Jump to the most-recent note.
+    func jumpToNewest() {
+        guard let first = filteredNotes.first else { return }
+        currentID = first.id
+    }
+
+    /// Mark the current note as just-updated (promotes to front).
+    func promoteCurrent() {
+        guard let id = currentID, let idx = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes[idx].updatedAt = Date()
+        scheduleSave()
+        objectWillChange.send()
+    }
+
+    private func discardCurrentIfEmpty() {
+        guard let id = currentID,
+              let idx = notes.firstIndex(where: { $0.id == id }),
+              notes[idx].body.trimmingCharacters(in: .whitespaces).isEmpty,
+              notes.count > 1 else { return }
+        notes.remove(at: idx)
+        scheduleSave()
     }
 
     // MARK: - Mutation

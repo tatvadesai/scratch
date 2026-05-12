@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func installPanel() {
         let panel = FloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 560)
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 540)
         )
         let view = ContentView(store: store)
         panel.contentView = NSHostingView(rootView: view)
