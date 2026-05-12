@@ -2,14 +2,24 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var store: NoteStore
+    @ObservedObject var themeManager: ThemeManager
+
     @State private var searchOpen = false
+    @State private var deleteConfirm = false
     @FocusState private var searchFocused: Bool
+
+    private var theme: Theme { themeManager.current }
 
     var body: some View {
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
+                // Top drag-region spacer. The window's transparent titlebar lives here.
+                Color.clear.frame(height: 24)
+
                 detail
+
                 BottomBar(
+                    theme: theme,
                     total: store.filteredNotes.count,
                     position: store.currentPosition,
                     onSearch: openSearch,
@@ -20,16 +30,28 @@ struct ContentView: View {
             if searchOpen {
                 SearchOverlay(
                     store: store,
+                    theme: theme,
                     focused: $searchFocused,
                     onClose: closeSearch
                 )
+                .padding(.top, 4)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .frame(minWidth: 360, minHeight: 380)
-        .background(.ultraThinMaterial)
+        .background(Color(theme.background))
         .background(hiddenShortcuts)
         .animation(.easeOut(duration: 0.15), value: searchOpen)
+        .confirmationDialog(
+            "Delete this note?",
+            isPresented: $deleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) { store.deleteCurrent() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This cannot be undone.")
+        }
     }
 
     // MARK: - Detail
@@ -39,13 +61,14 @@ struct ContentView: View {
         if let current = store.current {
             NoteDetail(
                 note: current,
+                theme: theme,
                 onChange: { store.updateCurrent(body: $0) },
                 onSwipeOlder: { store.goOlder() },
                 onSwipeNewer: { store.goNewer() }
             )
             .id(current.id)
         } else {
-            Text("No note").foregroundStyle(.secondary)
+            Text("No note").foregroundStyle(Color(theme.secondary))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -67,7 +90,7 @@ struct ContentView: View {
     private var hiddenShortcuts: some View {
         VStack {
             Button("New") { store.newNote() }.keyboardShortcut("n", modifiers: .command)
-            Button("Delete") { store.deleteCurrent() }.keyboardShortcut("d", modifiers: .command)
+            Button("Delete") { deleteConfirm = true }.keyboardShortcut("d", modifiers: .command)
             Button("Older") { store.goOlder() }.keyboardShortcut("[", modifiers: .command)
             Button("Newer") { store.goNewer() }.keyboardShortcut("]", modifiers: .command)
             Button("Newest") { store.jumpToNewest() }.keyboardShortcut("1", modifiers: .command)
@@ -85,6 +108,7 @@ struct ContentView: View {
 // MARK: - Bottom bar
 
 private struct BottomBar: View {
+    let theme: Theme
     let total: Int
     let position: Int
     let onSearch: () -> Void
@@ -92,7 +116,7 @@ private struct BottomBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            DotIndicator(total: total, position: position)
+            DotIndicator(theme: theme, total: total, position: position)
             Spacer()
             Button(action: onSearch) {
                 Image(systemName: "magnifyingglass")
@@ -107,15 +131,16 @@ private struct BottomBar: View {
             .help("New (⌘N)")
         }
         .font(.system(size: 12))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color(theme.secondary))
         .padding(.horizontal, 12)
         .frame(height: 28)
-        .background(.background.opacity(0.35))
-        .overlay(Divider(), alignment: .top)
+        .background(Color(theme.bar))
+        .overlay(Divider().opacity(0.4), alignment: .top)
     }
 }
 
 private struct DotIndicator: View {
+    let theme: Theme
     let total: Int
     let position: Int
 
@@ -126,12 +151,14 @@ private struct DotIndicator: View {
         if total > maxDots {
             Text("\(position + 1) / \(total)")
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(theme.secondary))
         } else {
             HStack(spacing: 5) {
                 ForEach(0..<total, id: \.self) { idx in
                     Circle()
-                        .fill(idx == position ? Color.primary.opacity(0.7) : Color.secondary.opacity(0.35))
+                        .fill(idx == position
+                              ? Color(theme.text).opacity(0.7)
+                              : Color(theme.secondary).opacity(0.4))
                         .frame(width: dotSize, height: dotSize)
                 }
             }
@@ -143,52 +170,56 @@ private struct DotIndicator: View {
 
 private struct SearchOverlay: View {
     @ObservedObject var store: NoteStore
+    let theme: Theme
     @FocusState.Binding var focused: Bool
     let onClose: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(Color(theme.secondary))
                 TextField("Search notes", text: $store.search)
                     .textFieldStyle(.plain)
+                    .foregroundStyle(Color(theme.text))
                     .focused($focused)
                     .onSubmit { selectFirst() }
                 Button(action: onClose) {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Color(theme.secondary))
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 10)
 
-            Divider()
+            Divider().opacity(0.4)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(store.filteredNotes) { note in
-                        ResultRow(note: note, query: store.search)
+                        ResultRow(note: note, query: store.search, theme: theme)
                             .contentShape(Rectangle())
                             .onTapGesture { select(note) }
                     }
                     if store.filteredNotes.isEmpty {
                         Text("No matches")
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 12)
+                            .foregroundStyle(Color(theme.secondary))
+                            .padding(.horizontal, 14)
                             .padding(.vertical, 16)
                     }
                 }
             }
             .frame(maxHeight: 240)
         }
-        .background(.regularMaterial)
-        .overlay(Divider(), alignment: .bottom)
+        .background(Color(theme.bar))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color(theme.secondary).opacity(0.2), lineWidth: 1)
+        )
+        .padding(.horizontal, 8)
     }
 
     private func selectFirst() {
-        if let first = store.filteredNotes.first {
-            select(first)
-        }
+        if let first = store.filteredNotes.first { select(first) }
     }
 
     private func select(_ note: Note) {
@@ -200,22 +231,26 @@ private struct SearchOverlay: View {
 private struct ResultRow: View {
     let note: Note
     let query: String
+    let theme: Theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(note.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+            Text(note.title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color(theme.text))
+                .lineLimit(1)
             if !query.isEmpty, let snippet = snippet() {
                 Text(snippet)
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color(theme.secondary))
                     .lineLimit(1)
             } else {
                 Text(note.updatedAt.formatted(.relative(presentation: .named)))
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color(theme.secondary))
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -233,6 +268,7 @@ private struct ResultRow: View {
 
 private struct NoteDetail: View {
     let note: Note
+    let theme: Theme
     let onChange: (String) -> Void
     let onSwipeOlder: () -> Void
     let onSwipeNewer: () -> Void
@@ -282,6 +318,7 @@ private struct NoteDetail: View {
                     draft = new
                     onChange(new)
                 }),
+                theme: theme,
                 mode: detection.mode,
                 modeSpan: detection.span,
                 mathAnswers: mathAnswers,
@@ -332,10 +369,10 @@ private struct NoteDetail: View {
             stat("Lines", String(lineCount))
             Spacer()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.background.opacity(0.4))
-        .overlay(Divider(), alignment: .top)
+        .background(Color(theme.bar).opacity(0.6))
+        .overlay(Divider().opacity(0.4), alignment: .top)
     }
 
     private func statFooter(label: String, value: String) -> some View {
@@ -343,19 +380,20 @@ private struct NoteDetail: View {
             stat(label, value)
             Spacer()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.background.opacity(0.4))
-        .overlay(Divider(), alignment: .top)
+        .background(Color(theme.bar).opacity(0.6))
+        .overlay(Divider().opacity(0.4), alignment: .top)
     }
 
     private func stat(_ label: String, _ value: String) -> some View {
         HStack(spacing: 6) {
             Text(label.uppercased())
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(theme.secondary))
             Text(value)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(Color(theme.text))
         }
     }
 }

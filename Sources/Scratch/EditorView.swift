@@ -6,20 +6,14 @@ import SwiftUI
 struct EditorView: NSViewRepresentable {
     @Binding var text: String
 
-    /// Mode for the current note (derived from line-1 keyword).
+    let theme: Theme
     let mode: NoteMode
-    /// Span info for the keyword on line 1, when present.
     let modeSpan: NoteMode.LineSpan?
-    /// Line index → formatted answer, used in math mode.
     let mathAnswers: [Int: String]
-    /// Line indices that should render a checkbox glyph (list mode body lines).
     let checklistLines: Set<Int>
-    /// Subset of `checklistLines` whose checkbox should be filled / line struck.
     let checkedLines: Set<Int>
 
-    /// Called on a two-finger swipe left (towards older notes).
     var onSwipeOlder: () -> Void = {}
-    /// Called on a two-finger swipe right (towards newer notes).
     var onSwipeNewer: () -> Void = {}
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -39,12 +33,9 @@ struct EditorView: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticTextReplacementEnabled = false
         tv.isAutomaticSpellingCorrectionEnabled = false
-        tv.font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
-        tv.textColor = NSColor.textColor
-        tv.insertionPointColor = NSColor.textColor
         tv.backgroundColor = .clear
         tv.drawsBackground = false
-        tv.textContainerInset = NSSize(width: 14, height: 16)
+        tv.textContainerInset = NSSize(width: 18, height: 12)
         tv.autoresizingMask = [.width]
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
@@ -57,11 +48,9 @@ struct EditorView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let tv = scroll.documentView as? EditorTextView else { return }
 
-        // Sync text only when it diverges (avoid clobbering cursor while typing).
         if tv.string != text {
             let selection = tv.selectedRanges
             tv.string = text
-            // Restore selection if still valid; otherwise put cursor at end.
             let len = (tv.string as NSString).length
             let validRanges = selection.compactMap { val -> NSValue? in
                 let r = val.rangeValue
@@ -72,6 +61,10 @@ struct EditorView: NSViewRepresentable {
             tv.selectedRanges = validRanges.isEmpty ? [NSValue(range: NSRange(location: len, length: 0))] : validRanges
         }
 
+        tv.theme = theme
+        tv.font = theme.baseFont(for: mode)
+        tv.textColor = theme.text
+        tv.insertionPointColor = theme.text
         tv.mode = mode
         tv.modeSpan = modeSpan
         tv.mathAnswers = mathAnswers
@@ -96,9 +89,44 @@ struct EditorView: NSViewRepresentable {
     }
 }
 
-// MARK: - Custom text view with overlay drawing
+// MARK: - Theme helpers (fonts)
+
+extension Theme {
+    private static let bodySize: CGFloat = 14
+
+    func baseFont(for mode: NoteMode) -> NSFont {
+        switch mode {
+        case .code:
+            return .monospacedSystemFont(ofSize: Theme.bodySize, weight: .regular)
+        default:
+            return .systemFont(ofSize: Theme.bodySize, weight: .regular)
+        }
+    }
+
+    func boldFont(size: CGFloat = bodySize) -> NSFont {
+        .systemFont(ofSize: size, weight: .semibold)
+    }
+
+    func italicFont(size: CGFloat = bodySize) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: .regular)
+        return NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+    }
+
+    func headingFont(level: Int) -> NSFont {
+        let size: CGFloat
+        switch level {
+        case 1: size = 22
+        case 2: size = 18
+        default: size = 16
+        }
+        return .systemFont(ofSize: size, weight: .semibold)
+    }
+}
+
+// MARK: - Custom text view
 
 final class EditorTextView: NSTextView {
+    var theme: Theme = .lightPaper
     var mode: NoteMode = .plain
     var modeSpan: NoteMode.LineSpan?
     var mathAnswers: [Int: String] = [:]
@@ -109,75 +137,92 @@ final class EditorTextView: NSTextView {
 
     override func swipe(with event: NSEvent) {
         let dx = event.deltaX
-        if dx < -0.1 {
-            // Fingers moved left → user wants previous (older) note.
-            onSwipeOlder?()
-        } else if dx > 0.1 {
-            // Fingers moved right → newer.
-            onSwipeNewer?()
-        }
+        if dx < -0.1 { onSwipeOlder?() }
+        else if dx > 0.1 { onSwipeNewer?() }
     }
-
-    // MARK: Theme colors
-
-    private var keywordColor: NSColor { NSColor.systemBlue }
-    private var titleColor: NSColor { NSColor.secondaryLabelColor }
-    private var answerColor: NSColor { NSColor.systemTeal }
-    private var checkboxColor: NSColor { NSColor.tertiaryLabelColor }
-    private var checkedColor: NSColor { NSColor.systemGreen }
-    private var commentColor: NSColor { NSColor.tertiaryLabelColor }
 
     // MARK: Attributes
 
-    /// Reapply foreground colors for keyword, title, comments, strikethrough on checked lines.
     func applyAttributes() {
         guard let storage = textStorage else { return }
         let nsText = string as NSString
         let full = NSRange(location: 0, length: nsText.length)
         guard full.length > 0 else { return }
 
+        let baseFont = theme.baseFont(for: mode)
         storage.beginEditing()
-        // Reset color + strikethrough
         storage.removeAttribute(.foregroundColor, range: full)
-        storage.addAttribute(.foregroundColor, value: NSColor.textColor, range: full)
         storage.removeAttribute(.strikethroughStyle, range: full)
         storage.removeAttribute(.strikethroughColor, range: full)
+        storage.removeAttribute(.underlineStyle, range: full)
+        storage.addAttribute(.foregroundColor, value: theme.text, range: full)
+        storage.addAttribute(.font, value: baseFont, range: full)
 
-        // Keyword + title on line 1
-        if let span = modeSpan {
-            let kw = clamp(span.keywordRange, in: full)
-            if kw.length > 0 {
-                storage.addAttribute(.foregroundColor, value: keywordColor, range: kw)
-            }
-            if let titleRange = span.titleRange {
-                let t = clamp(titleRange, in: full)
-                if t.length > 0 {
-                    storage.addAttribute(.foregroundColor, value: titleColor, range: t)
-                }
-            }
-        }
-
-        // Per-line: comments (dim) and checked items (strikethrough)
         var charOffset = 0
         let lines = string.components(separatedBy: "\n")
+
         for (i, raw) in lines.enumerated() {
             let lineLen = (raw as NSString).length
             let lineRange = NSRange(location: charOffset, length: lineLen)
             defer { charOffset += lineLen + 1 }
 
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("//") {
-                storage.addAttribute(.foregroundColor, value: commentColor, range: lineRange)
+
+            // Line 1 keyword + title
+            if i == 0, let span = modeSpan {
+                let kw = clamp(span.keywordRange, in: full)
+                if kw.length > 0 {
+                    storage.addAttribute(.foregroundColor, value: theme.keyword, range: kw)
+                    storage.addAttribute(.font, value: theme.boldFont(), range: kw)
+                }
+                if let titleRange = span.titleRange {
+                    let t = clamp(titleRange, in: full)
+                    if t.length > 0 {
+                        storage.addAttribute(.foregroundColor, value: theme.title, range: t)
+                    }
+                }
                 continue
             }
+
+            // Comments (any mode)
+            if trimmed.hasPrefix("//") {
+                storage.addAttribute(.foregroundColor, value: theme.comment, range: lineRange)
+                continue
+            }
+
+            // Headings
+            if let level = headingLevel(of: raw) {
+                let font = theme.headingFont(level: level)
+                storage.addAttribute(.font, value: font, range: lineRange)
+                storage.addAttribute(.foregroundColor, value: theme.heading, range: lineRange)
+                // Dim the leading "# " marker
+                if let markerEnd = raw.firstIndex(where: { $0 != "#" }),
+                   let markerNSRange = nsRange(in: raw, upTo: markerEnd, lineStart: charOffset) {
+                    storage.addAttribute(.foregroundColor, value: theme.secondary, range: markerNSRange)
+                }
+                continue
+            }
+
+            // Markdown emphasis within the line (bold, strike, underline)
+            applyMarkdown(in: raw, lineStart: charOffset, storage: storage)
+
+            // Checked-list line strikethrough + dim
             if checkedLines.contains(i) {
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: lineRange)
-                storage.addAttribute(.strikethroughColor, value: NSColor.secondaryLabelColor, range: lineRange)
-                storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: lineRange)
+                storage.addAttribute(.strikethroughColor, value: theme.strike, range: lineRange)
+                storage.addAttribute(.foregroundColor, value: theme.secondary, range: lineRange)
+                // Hide the trailing /x trigger
+                if let r = trailingTriggerRange(in: raw, lineStart: charOffset) {
+                    storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 0.01), range: r)
+                    storage.addAttribute(.foregroundColor, value: NSColor.clear, range: r)
+                    storage.addAttribute(.kern, value: -10.0, range: r)
+                }
             }
         }
         storage.endEditing()
     }
+
+    // MARK: Helpers
 
     private func clamp(_ r: NSRange, in bounds: NSRange) -> NSRange {
         let start = max(r.location, bounds.location)
@@ -186,7 +231,77 @@ final class EditorTextView: NSTextView {
         return NSRange(location: start, length: end - start)
     }
 
-    // MARK: Overlays (math answers + checklist glyphs)
+    private func headingLevel(of raw: String) -> Int? {
+        let s = raw
+        if s.hasPrefix("### ") { return 3 }
+        if s.hasPrefix("## ")  { return 2 }
+        if s.hasPrefix("# ")   { return 1 }
+        return nil
+    }
+
+    private func nsRange(in line: String, upTo end: String.Index, lineStart: Int) -> NSRange? {
+        let len = line.distance(from: line.startIndex, to: end)
+        return NSRange(location: lineStart, length: len)
+    }
+
+    /// Find the trailing `/x` (case-insensitive) plus any leading whitespace before it.
+    private func trailingTriggerRange(in raw: String, lineStart: Int) -> NSRange? {
+        let ns = raw as NSString
+        // Allow surrounding spaces, e.g. "buy milk  /x"
+        let pattern = #"\s*/[xX]\s*$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let m = regex.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        return NSRange(location: lineStart + m.range.location, length: m.range.length)
+    }
+
+    private func applyMarkdown(in line: String, lineStart: Int, storage: NSTextStorage) {
+        let ns = line as NSString
+        let baseFont = theme.baseFont(for: mode)
+        let lineRange = NSRange(location: 0, length: ns.length)
+
+        // **bold**
+        if let regex = try? NSRegularExpression(pattern: #"\*\*(.+?)\*\*"#) {
+            for m in regex.matches(in: line, range: lineRange) {
+                let inner = m.range(at: 1)
+                let target = NSRange(location: lineStart + inner.location, length: inner.length)
+                storage.addAttribute(.font, value: theme.boldFont(size: baseFont.pointSize), range: target)
+                // Dim the markers
+                for mr in [NSRange(location: lineStart + m.range.location, length: 2),
+                           NSRange(location: lineStart + m.range.location + m.range.length - 2, length: 2)] {
+                    storage.addAttribute(.foregroundColor, value: theme.secondary, range: mr)
+                }
+            }
+        }
+
+        // ~~strike~~
+        if let regex = try? NSRegularExpression(pattern: #"~~(.+?)~~"#) {
+            for m in regex.matches(in: line, range: lineRange) {
+                let inner = m.range(at: 1)
+                let target = NSRange(location: lineStart + inner.location, length: inner.length)
+                storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: target)
+                storage.addAttribute(.strikethroughColor, value: theme.strike, range: target)
+                for mr in [NSRange(location: lineStart + m.range.location, length: 2),
+                           NSRange(location: lineStart + m.range.location + m.range.length - 2, length: 2)] {
+                    storage.addAttribute(.foregroundColor, value: theme.secondary, range: mr)
+                }
+            }
+        }
+
+        // __underline__
+        if let regex = try? NSRegularExpression(pattern: #"__(.+?)__"#) {
+            for m in regex.matches(in: line, range: lineRange) {
+                let inner = m.range(at: 1)
+                let target = NSRange(location: lineStart + inner.location, length: inner.length)
+                storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: target)
+                for mr in [NSRange(location: lineStart + m.range.location, length: 2),
+                           NSRange(location: lineStart + m.range.location + m.range.length - 2, length: 2)] {
+                    storage.addAttribute(.foregroundColor, value: theme.secondary, range: mr)
+                }
+            }
+        }
+    }
+
+    // MARK: Overlay drawing (math answers + checkbox glyphs)
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -195,22 +310,19 @@ final class EditorTextView: NSTextView {
 
     private func drawOverlays() {
         guard let lm = layoutManager, let tc = textContainer else { return }
-        let nsText = string as NSString
         let inset = textContainerInset
 
         let answerAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 14, weight: .medium),
-            .foregroundColor: answerColor
+            .font: NSFont.systemFont(ofSize: 14, weight: .medium),
+            .foregroundColor: theme.answer
         ]
-        let unchecked = "○"
-        let checked = "●"
         let glyphAttrsUnchecked: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12),
-            .foregroundColor: checkboxColor
+            .font: NSFont.systemFont(ofSize: 13),
+            .foregroundColor: theme.checkbox
         ]
         let glyphAttrsChecked: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12),
-            .foregroundColor: checkedColor
+            .font: NSFont.systemFont(ofSize: 13),
+            .foregroundColor: theme.checked
         ]
 
         var charOffset = 0
@@ -225,13 +337,10 @@ final class EditorTextView: NSTextView {
             let answer = mathAnswers[i]
             guard isChecklistLine || answer != nil else { continue }
 
-            // For empty lines, glyph range will be empty; use the index to locate a fragment.
             let glyphRange: NSRange
             if lineLen == 0 {
-                // Use the rect at the empty insertion point
-                let r = lm.glyphRange(forCharacterRange: NSRange(location: charOffset, length: 0),
-                                      actualCharacterRange: nil)
-                glyphRange = r
+                glyphRange = lm.glyphRange(forCharacterRange: NSRange(location: charOffset, length: 0),
+                                          actualCharacterRange: nil)
             } else {
                 glyphRange = lm.glyphRange(forCharacterRange: lineRange, actualCharacterRange: nil)
             }
@@ -239,17 +348,17 @@ final class EditorTextView: NSTextView {
             let baseRect: NSRect
             if glyphRange.length > 0 {
                 baseRect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
+            } else if lm.numberOfGlyphs > 0 {
+                baseRect = lm.lineFragmentRect(forGlyphAt: max(0, min(glyphRange.location, lm.numberOfGlyphs - 1)),
+                                              effectiveRange: nil)
             } else {
-                // Fallback: locate the line fragment via line break tracking
-                let r = lm.lineFragmentRect(forGlyphAt: max(0, min(glyphRange.location, lm.numberOfGlyphs - 1)),
-                                            effectiveRange: nil)
-                baseRect = r
+                baseRect = .zero
             }
 
-            // Draw checklist glyph in left inset region
             if isChecklistLine {
-                let glyph = checkedLines.contains(i) ? checked : unchecked
-                let attrs = checkedLines.contains(i) ? glyphAttrsChecked : glyphAttrsUnchecked
+                let isChecked = checkedLines.contains(i)
+                let glyph = isChecked ? "●" : "○"
+                let attrs = isChecked ? glyphAttrsChecked : glyphAttrsUnchecked
                 let str = NSAttributedString(string: glyph, attributes: attrs)
                 let size = str.size()
                 let x = max(2, inset.width - size.width - 4)
@@ -257,15 +366,12 @@ final class EditorTextView: NSTextView {
                 str.draw(at: NSPoint(x: x, y: y))
             }
 
-            // Draw math answer to the right of the `=`
             if let answer {
                 let str = NSAttributedString(string: "  \(answer)", attributes: answerAttrs)
                 let x = baseRect.maxX + inset.width
                 let y = baseRect.minY + inset.height
                 str.draw(at: NSPoint(x: x, y: y))
             }
-
-            _ = nsText // silence warning if unused
         }
     }
 }

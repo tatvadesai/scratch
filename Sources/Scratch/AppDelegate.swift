@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var hotKey: GlobalHotKey?
     private let store = NoteStore()
+    private let themeManager = ThemeManager()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -15,8 +16,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installHotKey()
         showPanel()
     }
-
-    // MARK: - Menu bar
 
     private func installMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -29,13 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
     }
 
-    // MARK: - Panel
-
     private func installPanel() {
         let panel = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 540)
         )
-        let view = ContentView(store: store)
+        let view = ContentView(store: store, themeManager: themeManager)
         panel.contentView = NSHostingView(rootView: view)
         panel.center()
         self.panel = panel
@@ -56,10 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: - Hotkey
-
     private func installHotKey() {
-        // ⌥ + A → keycode 0 with optionKey modifier
         hotKey = GlobalHotKey(keyCode: UInt32(kVK_ANSI_A), modifiers: UInt32(optionKey)) { [weak self] in
             self?.toggle()
         }
