@@ -126,7 +126,7 @@ extension Theme {
 // MARK: - Custom text view
 
 final class EditorTextView: NSTextView {
-    var theme: Theme = .lightPaper
+    var theme: Theme = .flexokiLight
     var mode: NoteMode = .plain
     var modeSpan: NoteMode.LineSpan?
     var mathAnswers: [Int: String] = [:]
