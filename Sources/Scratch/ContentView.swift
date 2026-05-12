@@ -50,20 +50,17 @@ struct ContentView: View {
     @ViewBuilder
     private var detail: some View {
         if let current = store.current {
-            NoteEditor(
+            NoteDetail(
                 note: current,
-                onChange: { store.updateCurrent(body: $0) },
-                onToggleChecklist: { line in
-                    store.updateCurrent(body: Checklist.toggle(current.body, line: line))
-                }
+                onChange: { store.updateCurrent(body: $0) }
             )
+            .id(current.id)
         } else {
             Text("No note").foregroundStyle(.secondary)
         }
     }
 
     // MARK: - Keyboard shortcuts
-    // Hidden buttons attach .keyboardShortcut so they work whenever the panel is key.
 
     private var hiddenShortcuts: some View {
         VStack {
@@ -83,7 +80,7 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Note row
+// MARK: - Sidebar row
 
 private struct NoteRow: View {
     let note: Note
@@ -105,86 +102,129 @@ private struct NoteRow: View {
     }
 }
 
-// MARK: - Editor
+// MARK: - Detail (editor + mode footer)
 
-private struct NoteEditor: View {
+private struct NoteDetail: View {
     let note: Note
     let onChange: (String) -> Void
-    let onToggleChecklist: (Int) -> Void
 
     @State private var draft: String = ""
 
-    private var mathResults: [MathEngine.Result] { MathEngine.evaluate(draft) }
-    private var checklistItems: [Checklist.Item] { Checklist.items(in: draft) }
+    private var detection: (mode: NoteMode, span: NoteMode.LineSpan?) {
+        NoteMode.detect(in: draft)
+    }
+
+    private var mathAnswers: [Int: String] {
+        guard case .math = detection.mode else { return [:] }
+        var out: [Int: String] = [:]
+        for r in MathEngine.evaluate(draft, skipFirstLine: true) {
+            if let v = r.value { out[r.line] = v }
+        }
+        return out
+    }
+
+    /// Lines in list mode that should render a checkbox glyph.
+    /// Excludes line 0 (keyword), empty lines, comments, and headings.
+    private var checklistLines: Set<Int> {
+        guard case .list = detection.mode else { return [] }
+        var result: Set<Int> = []
+        for (i, raw) in draft.components(separatedBy: "\n").enumerated() where i > 0 {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { continue }
+            if t.hasPrefix("//") { continue }
+            if t.hasPrefix("#") { continue }
+            result.insert(i)
+        }
+        return result
+    }
+
+    /// Lines whose text ends with the check trigger `/x` — render as checked.
+    private var checkedLines: Set<Int> {
+        guard case .list = detection.mode else { return [] }
+        var out: Set<Int> = []
+        for (i, raw) in draft.components(separatedBy: "\n").enumerated() where checklistLines.contains(i) {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if t.hasSuffix("/x") || t.hasSuffix("/X") { out.insert(i) }
+        }
+        return out
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            TextEditor(text: $draft)
-                .font(.system(size: 14, design: .monospaced))
-                .scrollContentBackground(.hidden)
-                .padding(.horizontal, 12)
-                .padding(.top, 16)
-                .padding(.bottom, 8)
-                .onChange(of: draft) { _, new in onChange(new) }
-                .onAppear { draft = note.body }
-                .onChange(of: note.id) { _, _ in draft = note.body }
-                .onChange(of: note.body) { _, new in
-                    // Pick up external mutations (e.g. checklist toggle) without clobbering typing.
-                    if new != draft { draft = new }
-                }
-
-            if !checklistItems.isEmpty {
-                resultsPanel(title: "Tasks") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(checklistItems, id: \.line) { item in
-                            HStack(spacing: 8) {
-                                Toggle("", isOn: Binding(
-                                    get: { item.checked },
-                                    set: { _ in onToggleChecklist(item.line) }
-                                ))
-                                .labelsHidden()
-                                .toggleStyle(.checkbox)
-                                Text(item.text)
-                                    .strikethrough(item.checked, color: .secondary)
-                                    .foregroundStyle(item.checked ? .secondary : .primary)
-                            }
-                            .font(.system(size: 12, design: .monospaced))
-                        }
-                    }
-                }
+            EditorView(
+                text: Binding(get: { draft }, set: { new in
+                    draft = new
+                    onChange(new)
+                }),
+                mode: detection.mode,
+                modeSpan: detection.span,
+                mathAnswers: mathAnswers,
+                checklistLines: checklistLines,
+                checkedLines: checkedLines
+            )
+            .onAppear { draft = note.body }
+            .onChange(of: note.body) { _, new in
+                if new != draft { draft = new }
             }
 
-            if !mathResults.isEmpty {
-                resultsPanel(title: "Math") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(mathResults, id: \.line) { r in
-                            HStack(spacing: 8) {
-                                Text(r.expression).foregroundStyle(.secondary)
-                                Spacer()
-                                Text(r.value).fontWeight(.medium)
-                            }
-                            .font(.system(size: 12, design: .monospaced))
-                        }
-                    }
-                }
-            }
+            footer
         }
     }
 
     @ViewBuilder
-    private func resultsPanel<Content: View>(title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        Divider()
-        ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title.uppercased())
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                content()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private var footer: some View {
+        switch detection.mode {
+        case .count:
+            countFooter
+        case .sum:
+            statFooter(label: "Sum", value: MathEngine.format(MathEngine.numbers(in: draft, skipFirstLine: true).reduce(0, +)))
+        case .avg:
+            let nums = MathEngine.numbers(in: draft, skipFirstLine: true)
+            let avg = nums.isEmpty ? 0 : nums.reduce(0, +) / Double(nums.count)
+            statFooter(label: "Avg", value: nums.isEmpty ? "—" : MathEngine.format(avg))
+        default:
+            EmptyView()
         }
-        .frame(maxHeight: 140)
+    }
+
+    private var countFooter: some View {
+        let lines = draft.components(separatedBy: "\n").enumerated().filter { $0.offset > 0 }
+        let nonEmpty = lines.filter { !$0.element.trimmingCharacters(in: .whitespaces).isEmpty && !$0.element.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+        let items = nonEmpty.count
+        let lineCount = lines.count
+        let words = nonEmpty
+            .flatMap { $0.element.split { !$0.isLetter && !$0.isNumber } }
+            .count
+        return HStack(spacing: 16) {
+            stat("Items", String(items))
+            stat("Words", String(words))
+            stat("Lines", String(lineCount))
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.background.opacity(0.4))
+        .overlay(Divider(), alignment: .top)
+    }
+
+    private func statFooter(label: String, value: String) -> some View {
+        HStack {
+            stat(label, value)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.background.opacity(0.4))
+        .overlay(Divider(), alignment: .top)
+    }
+
+    private func stat(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 6) {
+            Text(label.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+        }
     }
 }

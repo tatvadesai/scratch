@@ -1,89 +1,106 @@
 import Foundation
 
-/// Evaluates expressions on lines starting with `=` and tracks variable assignments
-/// from lines of the form `name = expression` (no leading `=`).
+/// Math evaluation for `math` mode lines: any line ending with `=` is evaluated.
+/// Words/prose are stripped; numbers and operators are kept. Percentages handled.
+/// Bare numbers with no explicit operator multiply by juxtaposition (`3 nights 120 =` → `360`).
 enum MathEngine {
     struct Result {
         let line: Int
-        let expression: String
-        let value: String
+        /// Formatted value, or nil if the line wasn't a math line / didn't evaluate.
+        let value: String?
     }
 
-    static func evaluate(_ text: String) -> [Result] {
+    /// Process the full note body. Comment lines (`//`) and the line-1 keyword are skipped.
+    static func evaluate(_ text: String, skipFirstLine: Bool) -> [Result] {
         var results: [Result] = []
-        var vars: [String: Double] = [:]
-
-        for (index, raw) in text.components(separatedBy: "\n").enumerated() {
+        let lines = text.components(separatedBy: "\n")
+        for (index, raw) in lines.enumerated() {
+            if skipFirstLine && index == 0 { continue }
             let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
+            if line.isEmpty || line.hasPrefix("//") { continue }
+            guard line.hasSuffix("=") else { continue }
 
-            if line.hasPrefix("=") {
-                let expr = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
-                if !expr.isEmpty, let value = evaluate(expr, vars: vars) {
-                    results.append(Result(line: index, expression: expr, value: format(value)))
-                }
-            } else if let (name, expr) = parseAssignment(line),
-                      let value = evaluate(expr, vars: vars) {
-                vars[name] = value
-                results.append(Result(line: index, expression: "\(name) = \(expr)", value: format(value)))
+            let expr = String(line.dropLast()).trimmingCharacters(in: .whitespaces)
+            if let value = evaluate(expression: expr) {
+                results.append(Result(line: index, value: format(value)))
             }
         }
         return results
     }
 
-    // MARK: - Parsing
-
-    /// Matches `name = expression` where name is a bare identifier and the line
-    /// does not start with `=`. The RHS must contain an operator/number/identifier so
-    /// plain prose like "thing = whatever" doesn't get mistaken for assignment.
-    private static func parseAssignment(_ line: String) -> (String, String)? {
-        let pattern = #"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(line.startIndex..., in: line)
-        guard let m = regex.firstMatch(in: line, range: range),
-              let nameRange = Range(m.range(at: 1), in: line),
-              let exprRange = Range(m.range(at: 2), in: line) else { return nil }
-        let expr = String(line[exprRange])
-        // Heuristic: RHS must look math-y (contain digits or a known identifier reference).
-        guard expr.range(of: #"[0-9]"#, options: .regularExpression) != nil else { return nil }
-        return (String(line[nameRange]), expr)
+    /// Sum every number found in the text (after stripping non-numerics).
+    /// Used by sum/avg modes. Comments and line-1 keyword excluded.
+    static func numbers(in text: String, skipFirstLine: Bool) -> [Double] {
+        var out: [Double] = []
+        let lines = text.components(separatedBy: "\n")
+        for (index, raw) in lines.enumerated() {
+            if skipFirstLine && index == 0 { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("//") { continue }
+            out.append(contentsOf: extractNumbers(trimmed))
+        }
+        return out
     }
 
     // MARK: - Evaluation
 
-    private static func evaluate(_ expression: String, vars: [String: Double]) -> Double? {
-        let withVars = substituteVars(expression, vars: vars)
-        let withPercent = handlePercentages(withVars)
-        let normalized = floatify(withPercent)
+    private static func evaluate(expression: String) -> Double? {
+        guard !expression.isEmpty else { return nil }
+        let cleaned = stripProse(expression)
+        let pctHandled = handlePercentages(cleaned)
+        let normalized = floatify(pctHandled)
+        guard !normalized.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         let ns = NSExpression(format: normalized)
         let value = ns.expressionValue(with: nil, context: nil)
         return (value as? NSNumber)?.doubleValue
     }
 
-    private static func substituteVars(_ expression: String, vars: [String: Double]) -> String {
-        var result = expression
-        // Replace whole-word identifier matches; longer names first to avoid prefix collisions.
-        for name in vars.keys.sorted(by: { $0.count > $1.count }) {
-            let pattern = "\\b\(NSRegularExpression.escapedPattern(for: name))\\b"
-            let value = String(vars[name]!)
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let range = NSRange(result.startIndex..., in: result)
-                result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: value)
+    /// Remove letters/words while preserving numbers, operators, parens, decimals.
+    /// If there are 2+ numbers and zero operators left, inject `*` between them.
+    private static func stripProse(_ s: String) -> String {
+        // Normalize alt operators
+        var t = s
+            .replacingOccurrences(of: "×", with: "*")
+            .replacingOccurrences(of: "x", with: "*")
+            .replacingOccurrences(of: "X", with: "*")
+            .replacingOccurrences(of: "÷", with: "/")
+
+        // Replace any run of letters (now that `x`/`X` are gone) with a single space
+        if let regex = try? NSRegularExpression(pattern: "[A-Za-z_]+") {
+            let range = NSRange(t.startIndex..., in: t)
+            t = regex.stringByReplacingMatches(in: t, range: range, withTemplate: " ")
+        }
+
+        // Strip stray colons, commas, semicolons, quotes etc — keep math chars
+        let allowed = Set("0123456789.+-*/%()^ \t")
+        t = String(t.filter { allowed.contains($0) })
+
+        // Collapse spaces
+        if let regex = try? NSRegularExpression(pattern: "\\s+") {
+            let range = NSRange(t.startIndex..., in: t)
+            t = regex.stringByReplacingMatches(in: t, range: range, withTemplate: " ")
+        }
+        t = t.trimmingCharacters(in: .whitespaces)
+
+        // If there are multiple bare numbers with no operators between, multiply them.
+        let numberPattern = #"\d+(?:\.\d+)?"#
+        if let regex = try? NSRegularExpression(pattern: numberPattern) {
+            let matches = regex.matches(in: t, range: NSRange(t.startIndex..., in: t))
+            if matches.count >= 2 {
+                let hasOperator = t.contains(where: { "+-*/^%".contains($0) })
+                if !hasOperator {
+                    let nums = matches.compactMap { Range($0.range, in: t).map { String(t[$0]) } }
+                    return nums.joined(separator: " * ")
+                }
             }
         }
-        return result
+        return t
     }
 
-    /// Rewrites colloquial percentages:
-    ///   "100 + 15%"  → "100 * (1 + 15.0/100)"
-    ///   "100 - 15%"  → "100 * (1 - 15.0/100)"
-    ///   "100 * 15%"  → "100 * (15.0/100)"
-    ///   "100 / 15%"  → "100 / (15.0/100)"
-    ///   bare "15%"   → "(15.0/100)"
+    /// "100 + 15%" → "(100 * (1 + 15/100))", etc.
     private static func handlePercentages(_ expression: String) -> String {
         var result = expression
 
-        // X op Y%
         let opPattern = #"(\d+(?:\.\d+)?)\s*([+\-*/])\s*(\d+(?:\.\d+)?)\s*%"#
         if let regex = try? NSRegularExpression(pattern: opPattern) {
             while let m = regex.firstMatch(in: result, range: NSRange(result.startIndex..., in: result)),
@@ -106,17 +123,13 @@ enum MathEngine {
             }
         }
 
-        // Bare Y%
-        let barePattern = #"(\d+(?:\.\d+)?)\s*%"#
-        if let regex = try? NSRegularExpression(pattern: barePattern) {
+        if let regex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\s*%"#) {
             let range = NSRange(result.startIndex..., in: result)
             result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "($1/100.0)")
         }
-
         return result
     }
 
-    /// NSExpression treats `4/3` as integer division. Append `.0` to bare integers.
     private static func floatify(_ expression: String) -> String {
         let pattern = #"(?<![\d.])(\d+)(?![\d.])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return expression }
@@ -124,7 +137,17 @@ enum MathEngine {
         return regex.stringByReplacingMatches(in: expression, range: range, withTemplate: "$1.0")
     }
 
-    private static func format(_ value: Double) -> String {
+    private static func extractNumbers(_ s: String) -> [Double] {
+        guard let regex = try? NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#) else { return [] }
+        let matches = regex.matches(in: s, range: NSRange(s.startIndex..., in: s))
+        return matches.compactMap { match -> Double? in
+            guard let r = Range(match.range, in: s) else { return nil }
+            return Double(s[r])
+        }
+    }
+
+    static func format(_ value: Double) -> String {
+        if value.isNaN || value.isInfinite { return "—" }
         if value.rounded() == value && abs(value) < 1e15 {
             return String(Int64(value))
         }
