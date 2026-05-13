@@ -55,46 +55,85 @@ enum MathEngine {
         return (value as? NSNumber)?.doubleValue
     }
 
-    /// Remove letters/words while preserving numbers, operators, parens, decimals.
-    /// If there are 2+ numbers and zero operators left, inject `*` between them.
+    /// Walks the line as alternating numbers and prose-gaps. For each gap, infers
+    /// an arithmetic operator from English keywords ("give away" → -, "plus" → +,
+    /// "times" → *, "divided by" → /). When no keyword fits, defaults to multiply
+    /// — preserves "Hotel 3 nights 120 =" → 3 * 120.
     private static func stripProse(_ s: String) -> String {
-        // Normalize alt operators
-        var t = s
+        let normalized = s
             .replacingOccurrences(of: "×", with: "*")
-            .replacingOccurrences(of: "x", with: "*")
-            .replacingOccurrences(of: "X", with: "*")
             .replacingOccurrences(of: "÷", with: "/")
 
-        // Replace any run of letters (now that `x`/`X` are gone) with a single space
-        if let regex = try? NSRegularExpression(pattern: "[A-Za-z_]+") {
-            let range = NSRange(t.startIndex..., in: t)
-            t = regex.stringByReplacingMatches(in: t, range: range, withTemplate: " ")
+        // Numbers including a trailing % so percentages survive into handlePercentages.
+        let numberPattern = #"-?\d+(?:\.\d+)?%?"#
+        guard let regex = try? NSRegularExpression(pattern: numberPattern) else { return normalized }
+        let nsLine = normalized as NSString
+        let matches = regex.matches(in: normalized, range: NSRange(location: 0, length: nsLine.length))
+        guard !matches.isEmpty else { return "" }
+
+        if matches.count == 1 {
+            return nsLine.substring(with: matches[0].range)
         }
 
-        // Strip stray colons, commas, semicolons, quotes etc — keep math chars
-        let allowed = Set("0123456789.+-*/%()^ \t")
-        t = String(t.filter { allowed.contains($0) })
-
-        // Collapse spaces
-        if let regex = try? NSRegularExpression(pattern: "\\s+") {
-            let range = NSRange(t.startIndex..., in: t)
-            t = regex.stringByReplacingMatches(in: t, range: range, withTemplate: " ")
-        }
-        t = t.trimmingCharacters(in: .whitespaces)
-
-        // If there are multiple bare numbers with no operators between, multiply them.
-        let numberPattern = #"\d+(?:\.\d+)?"#
-        if let regex = try? NSRegularExpression(pattern: numberPattern) {
-            let matches = regex.matches(in: t, range: NSRange(t.startIndex..., in: t))
-            if matches.count >= 2 {
-                let hasOperator = t.contains(where: { "+-*/^%".contains($0) })
-                if !hasOperator {
-                    let nums = matches.compactMap { Range($0.range, in: t).map { String(t[$0]) } }
-                    return nums.joined(separator: " * ")
-                }
+        var result = ""
+        var prevEnd: Int? = nil
+        for m in matches {
+            let num = nsLine.substring(with: m.range)
+            if let prev = prevEnd {
+                let gapRange = NSRange(location: prev, length: m.range.location - prev)
+                let gap = nsLine.substring(with: gapRange)
+                let op = inferOperator(from: gap)
+                result += " \(op) "
             }
+            result += num
+            prevEnd = m.range.location + m.range.length
         }
-        return t
+        return result
+    }
+
+    /// Inspects the prose between two numbers and returns a single arithmetic op.
+    /// Priority: explicit operator chars > divide/multiply phrases (longer-first to
+    /// avoid "by" matching inside "divided by") > subtract > add > default *.
+    private static func inferOperator(from gap: String) -> String {
+        // Explicit operator character wins (handles "100 + 15%", "(2 + 3) * 4" etc.)
+        if let c = gap.first(where: { "+-*/^".contains($0) }) {
+            return String(c)
+        }
+
+        let g = " \(gap.lowercased()) "
+            .replacingOccurrences(of: ",", with: " ")
+
+        let dividePhrases = [
+            "divided by", "divide by", "split between", "split by",
+            "per", "over"
+        ]
+        let multiplyPhrases = [
+            "multiplied by", "multiply by", "times"
+        ]
+        let subtractPhrases = [
+            "give away", "gave away", "giving away",
+            "spent", "spend", "spending",
+            "lost", "lose", "losing",
+            "removed", "remove", "removing",
+            "subtract", "subtracted",
+            "minus", "less", "without",
+            "left with", "remaining", "drop", "dropped"
+        ]
+        let addPhrases = [
+            "plus", "add", "added", "added with", "more", "additional", "and another"
+        ]
+
+        func contains(_ phrases: [String]) -> Bool {
+            phrases.contains { g.contains(" \($0) ") }
+        }
+
+        if contains(dividePhrases)  { return "/" }
+        if contains(multiplyPhrases) { return "*" }
+        if contains(subtractPhrases) { return "-" }
+        if contains(addPhrases)     { return "+" }
+
+        // No phrase matched — default to multiplication so "3 nights 120" still works.
+        return "*"
     }
 
     /// "100 + 15%" → "(100 * (1 + 15/100))", etc.
