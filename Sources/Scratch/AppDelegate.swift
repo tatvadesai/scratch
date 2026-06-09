@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Carbon.HIToolbox
+import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: FloatingPanel?
@@ -8,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: GlobalHotKey?
     private let store = NoteStore()
     private let themeManager = ThemeManager()
+    private weak var launchAtLoginItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -71,9 +73,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Toggle Scratch  ⌥A", action: #selector(toggle), keyEquivalent: ""))
         menu.addItem(.separator())
+        let loginItem = NSMenuItem(title: launchAtLoginEnabled ? "✓ Launch at Login" : "Launch at Login",
+                                   action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        menu.addItem(loginItem)
+        launchAtLoginItem = loginItem
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
         statusItem = item
+    }
+
+    // MARK: - Launch at login
+
+    private var launchAtLoginEnabled: Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        do {
+            if launchAtLoginEnabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            NSLog("Launch-at-login toggle failed: %@", error.localizedDescription)
+        }
+        launchAtLoginItem?.title = launchAtLoginEnabled ? "✓ Launch at Login" : "Launch at Login"
     }
 
     // MARK: - Panel

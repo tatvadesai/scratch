@@ -3,3 +3,6 @@
 Package.resolved
 *.xcodeproj/
 .DS_Store
+*.app
+*.o
+*.d
